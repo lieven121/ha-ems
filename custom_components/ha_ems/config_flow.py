@@ -30,6 +30,7 @@ from .const import (
     CONF_DEVICE_SWITCH_ENTITY_ID,
     CONF_DEVICES,
     CONF_INJECTION_PRICE_KEY,
+    CONF_LOAD_EXCLUDED_STATS,
     CONF_PRICE_ATTRIBUTE,
     CONF_PRICE_ENTITY_ID,
     CONF_PRICE_KEY,
@@ -46,6 +47,7 @@ from .const import (
     DEVICE_CONTROLS,
     DOMAIN,
 )
+from .forecast import async_energy_devices
 
 
 def _user_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
@@ -76,7 +78,10 @@ def _user_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
     )
 
 
-def _battery_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
+def _battery_schema(
+    defaults: dict[str, Any] | None = None,
+    energy_devices: list[tuple[str, str]] | None = None,
+) -> vol.Schema:
     d = defaults or {}
     schema: dict[vol.Marker, Any] = {}
     schema[
@@ -113,6 +118,22 @@ def _battery_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
     ] = EntitySelector(
         EntitySelectorConfig(domain=["binary_sensor", "input_boolean", "device_tracker"])
     )
+    selected = list(d.get(CONF_LOAD_EXCLUDED_STATS) or [])
+    choices = dict(energy_devices or [])
+    # Keep a selection whose device has since left the Energy dashboard visible,
+    # so saving the form doesn't drop it silently.
+    for stat_id in selected:
+        choices.setdefault(stat_id, stat_id)
+    if choices:
+        schema[
+            vol.Optional(CONF_LOAD_EXCLUDED_STATS, default=selected)
+        ] = SelectSelector(
+            SelectSelectorConfig(
+                options=[{"value": k, "label": v} for k, v in choices.items()],
+                multiple=True,
+                mode=SelectSelectorMode.DROPDOWN,
+            )
+        )
     schema[
         vol.Required(
             CONF_ROUNDTRIP_LOSS_PCT,
@@ -328,7 +349,7 @@ class EMSConfigFlow(_DeviceStepsMixin, config_entries.ConfigFlow, domain=DOMAIN)
 
         return self.async_show_form(
             step_id="battery",
-            data_schema=_battery_schema(),
+            data_schema=_battery_schema(None, await async_energy_devices(self.hass)),
             errors=errors,
         )
 
@@ -402,7 +423,7 @@ class EMSOptionsFlow(_DeviceStepsMixin, config_entries.OptionsFlow):
 
         return self.async_show_form(
             step_id="battery",
-            data_schema=_battery_schema(current),
+            data_schema=_battery_schema(current, await async_energy_devices(self.hass)),
             errors=errors,
         )
 

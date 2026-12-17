@@ -29,6 +29,9 @@ class EMSSettings:
     # Price units per kWh discharged: the battery is only cycled when the
     # gain after losses is larger than this.
     cycle_cost: float = 0.0
+    # W the battery system uses all the time (electronics, balancing), taken
+    # from the battery down to min_battery and from the grid below that.
+    battery_standby_w: float = 0.0
     allow_discharge: bool = False
     allow_idle_for_optimize: bool = True  # idle (use battery) on expensive slots
     # Charge the car on solar surplus in any slot not planned otherwise, once

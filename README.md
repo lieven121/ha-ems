@@ -33,7 +33,11 @@ The config flow will ask for:
 HA-EMS has no setup of its own for these. It reads them from **Settings → Dashboards → Energy**:
 
 - **Solar forecast**: the forecast integrations attached to your solar panels there (Forecast.Solar, Open-Meteo Solar Forecast, Solcast, ...).
+  It is corrected with what your solar meter actually produced:
+  - a **scale**: actual ÷ forecast over the last two weeks (once there are 3 days of data), for steady errors in size, tilt or shading;
+  - **today's ratio**: actual ÷ forecast over today's finished hours, applied to the rest of today and fading out over 6 hours. A sunny or grey morning moves the afternoon forecast with it.
 - **House load**: learned from the grid import/export, solar production and battery charge/discharge meters there.
+  Loads the EMS plans itself, such as the car charger, should be left out of it, or they are counted twice: once in the learned load and once in their own slots. Add them as *Individual devices* in the Energy dashboard and pick them under **Leave out of the learned house load** in the integration's options. Leave base loads (fridge, heat pump) in. Saving the options re-learns the profile straight away.
   - House load = import − export + solar + battery discharge − battery charge.
   - It uses hourly statistics from the last four weeks.
 
@@ -52,6 +56,7 @@ If the Energy dashboard isn't set up, the plan uses a flat `Avg Consumption` and
 | `number.ems_avg_consumption` | Number | Average household load in W |
 | `number.ems_kwp` | Number | Charge power limit: the grid power a planned charge slot draws, and the cap on power into the battery (solar included) |
 | `number.ems_max_discharge` | Number | Most power the battery may deliver in a planned discharge slot |
+| `number.ems_battery_standby_loss` | Number | Power the battery system uses all the time, in W (its electronics, cell balancing). Comes out of the battery down to Min Battery, from the grid below that. 0 = off. See below for measuring it |
 | `number.ems_cycle_cost` | Number | Cost of cycling the battery, in price units per kWh discharged. The optimizer only uses the battery when the gain after losses is larger. 0 = any gain counts |
 | `switch.ems_car_on_surplus` | Switch | Charge the car on excess solar in any slot that isn't locked or planned for the car (default on) |
 | `number.ems_car_surplus_soc` | Number | …once the battery is at least this full (default 98 %) |
@@ -59,7 +64,7 @@ If the Energy dashboard isn't set up, the plan uses a flat `Avg Consumption` and
 | `switch.ems_allow_discharge` | Switch | Enable discharge slots in the optimizer |
 | `switch.ems_allow_idle_for_optimize` | Switch | Allow idle slots even when grid is cheaper than idle threshold |
 | `button.ems_optimize` | Button | Trigger a fresh optimizer run |
-| `sensor.ems_solar_forecast` | Sensor (diagnostic) | Forecast PV output for the current slot in W; `today_kwh` / `tomorrow_kwh` attributes |
+| `sensor.ems_solar_forecast` | Sensor (diagnostic) | Forecast PV output for the current slot in W, corrected; `today_kwh` / `tomorrow_kwh`, and the learned `scale` and `today_ratio` |
 | `sensor.ems_predicted_load` | Sensor (diagnostic) | Expected house load for the current slot in W; `source` is `learned` or `average`, `profile_days` is how much history it learned from |
 
 ---
@@ -154,6 +159,7 @@ The optimizer runs when you press **Optimize** or call `ha_ems.planning_optimize
    - **charge**: the grid delivers the kWp power until the target SoC. The battery gets what the house leaves of it, plus any solar surplus.
    - **discharge**: the battery delivers the given power (or the house load, if larger) down to the target SoC. What the house doesn't use is exported.
    - Round-trip loss is split evenly between charging and discharging.
+   - The **Battery standby loss** is taken every slot, whatever the battery does.
 4. **Planning:** a dynamic program picks the cheapest plan over all unlocked future slots.
    - Cost per slot = grid import × price − export × injection price, plus the **Battery cycle cost** per kWh discharged.
    - It never plans below **Min Battery** if that can be avoided.
@@ -168,6 +174,14 @@ The optimizer runs when you press **Optimize** or call `ha_ems.planning_optimize
 7. **Battery goal:** with a goal set, the plan must have the battery at the target by the deadline, and gets there as cheaply as it can. A deadline beyond the published prices is ignored until they are in.
 
 The battery forecast on the card (`battery_prediction`) uses the same model and updates on every refresh. The slot that is already running only counts for the time left in it. The plan, and the learned profile, are persisted to HA storage and restored on restart.
+
+### Measuring your battery's losses
+
+A battery loses energy in two ways: a share of every kWh that goes through it (**Round-trip loss**), and a fixed draw that runs all the time (**Battery standby loss**). Over a few weeks, compare the Energy dashboard's battery meters:
+
+    lost kWh = energy into battery − energy out of battery − (SoC change × capacity)
+
+Part of that is the round-trip share of what went through it; the rest, divided by the hours, is the standby draw in W. A battery that sits idle for long stretches and still loses energy mostly has a standby draw.
 
 ---
 

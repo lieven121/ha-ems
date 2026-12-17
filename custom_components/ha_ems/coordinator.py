@@ -12,6 +12,7 @@ from typing import Any
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.event import (
     async_call_later,
@@ -21,7 +22,7 @@ from homeassistant.helpers.event import (
 )
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
-from homeassistant.util.dt import as_local, now, parse_datetime
+from homeassistant.util.dt import as_local, now, parse_datetime, start_of_local_day
 
 from .conditions import (
     SURPLUS_CAR_CONFIG,
@@ -51,6 +52,7 @@ from .const import (
     CONF_DEVICE_SWITCH_ENTITY_ID,
     CONF_DEVICES,
     CONF_INJECTION_PRICE_KEY,
+    CONF_LOAD_EXCLUDED_STATS,
     CONF_PRICE_ATTRIBUTE,
     CONF_PRICE_ENTITY_ID,
     CONF_PRICE_KEY,
@@ -63,6 +65,7 @@ from .const import (
     DEVICE_CONTROL_WATTAGE,
     DEVICE_CONTROLS,
     DOMAIN,
+    ENTITY_SOLAR_FORECAST,
     EVENT_ACTION_CHANGED,
     MAX_DEFAULT_WATTAGE,
     STORAGE_VERSION,
@@ -73,6 +76,15 @@ from .load_profile import LoadProfile, bias_factor, build_profile, predict_load_
 from .models import EMSSettings
 from .optimizer import OptimizerSlot, optimize
 from .simulation import one_way_efficiency, step_soc
+from .solar_correction import (
+    SCALE_DAYS,
+    correct,
+    learn_scale,
+    log_as_dict,
+    log_from_dict,
+    today_ratio,
+    update_log,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -112,8 +124,17 @@ class EMSCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
         self.settings = EMSSettings()
 
         # Solar forecast and learned house load, from the Energy dashboard.
-        self._energy = EnergyDashboardSource(hass)
+        self._energy = EnergyDashboardSource(
+            hass, config_entry.data.get(CONF_LOAD_EXCLUDED_STATS)
+        )
+        # Solar forecast as the forecast integrations give it, and corrected
+        # with the learned scale and today's ratio (what the plan uses).
+        self._solar_raw: dict[datetime, float] = {}
         self._solar_periods: dict[datetime, float] = {}
+        # The forecast each hour had before it began, to learn the scale from.
+        self._solar_log: dict[datetime, float] = {}
+        self.solar_scale = 1.0
+        self.solar_today_ratio = 1.0
         self.load_profile = LoadProfile()
         self._load_bias = 1.0
         self._bias_fetched: datetime | None = None
@@ -275,11 +296,16 @@ class EMSCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
     # ------------------------------------------------------------------
 
     async def async_rebuild_load_profile(self, *_: Any) -> None:
-        """Re-learn the weekly house-load profile from the last four weeks."""
+        """Re-learn the weekly house-load profile and the solar forecast scale."""
         end = now().replace(minute=0, second=0, microsecond=0)
+        scale_before = self.solar_scale
+        await self._async_learn_solar_scale(end)
         history = await self._energy.async_house_load_history(end - _PROFILE_HISTORY, end)
         if not history:
             _LOGGER.debug("No energy history; house load stays at the average")
+            if self.solar_scale != scale_before:
+                self._bias_fetched = None
+                await self.async_refresh()
             return
         self.load_profile = build_profile(history, end)
         self._bias_fetched = None
@@ -299,16 +325,65 @@ class EMSCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
             )
         )
 
+    async def _async_learn_solar_scale(self, end: datetime) -> None:
+        """Learn actual / forecast solar energy over the last two weeks."""
+        day_start = start_of_local_day(end)
+        since = day_start - timedelta(days=SCALE_DAYS)
+        await self._async_seed_solar_log(since)
+        actual = await self._energy.async_solar_history(since, day_start)
+        self.solar_scale = round(learn_scale(self._solar_log, actual, day_start), 3)
+        _LOGGER.debug("Solar forecast scale: %.2f", self.solar_scale)
+
+    async def _async_seed_solar_log(self, since: datetime) -> None:
+        """Fill the log for hours before it began from the solar forecast sensor.
+
+        Until this log existed, the sensor's hourly mean (W over an hour = Wh)
+        was the uncorrected forecast, so its history is a valid start. Later
+        hours are left alone: the sensor shows the corrected forecast now.
+        """
+        first = min(self._solar_log) if self._solar_log else now()
+        if first <= since:
+            return
+        entity_id = er.async_get(self.hass).async_get_entity_id(
+            "sensor", DOMAIN, f"{self.config_entry.entry_id}_{ENTITY_SOLAR_FORECAST}"
+        )
+        if not entity_id:
+            return
+        for hour, wh in (await self._energy.async_hourly_means(entity_id, since, first)).items():
+            if hour < first:
+                self._solar_log.setdefault(hour, round(wh, 1))
+
     async def _async_update_forecasts(self) -> None:
-        """Fetch the solar forecast (cached) and refresh the short-term load bias."""
-        self._solar_periods = await self._energy.async_solar_forecast()
+        """Fetch the solar forecast (cached) and refresh the short-term corrections."""
+        current = now()
+        raw = await self._energy.async_solar_forecast()
+        if raw is not self._solar_raw:
+            # A new fetch (the source caches for half an hour): log it.
+            self._solar_raw = raw
+            update_log(self._solar_log, raw, current)
+            self._async_save_planning()
+        if not (self._bias_fetched and current - self._bias_fetched < _BIAS_REFRESH):
+            self._bias_fetched = current
+            await self._async_update_biases(current)
+        day_start = start_of_local_day(current)
+        self._solar_periods = correct(
+            raw,
+            current,
+            day_start + timedelta(days=1),
+            self.solar_scale,
+            self.solar_today_ratio,
+        )
+
+    async def _async_update_biases(self, current: datetime) -> None:
+        """Today's solar ratio and the house-load bias over the last hours."""
+        hour = current.replace(minute=0, second=0, microsecond=0)
+        day_start = start_of_local_day(current)
+        actual = await self._energy.async_solar_history(day_start, hour)
+        self.solar_today_ratio = round(
+            today_ratio(self._solar_log, actual, day_start, current, self.solar_scale), 3
+        )
         if self.load_profile.empty:
             return
-        current = now()
-        if self._bias_fetched and current - self._bias_fetched < _BIAS_REFRESH:
-            return
-        self._bias_fetched = current
-        hour = current.replace(minute=0, second=0, microsecond=0)
         recent = await self._energy.async_house_load_history(hour - timedelta(hours=4), hour)
         self._load_bias = bias_factor(
             self.load_profile, recent, current, self.settings.avg_consumption
@@ -348,6 +423,7 @@ class EMSCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
             self._planning = stored.get("planning", {})
             self._battery_goal = stored.get("battery_goal") or None
             self.load_profile = LoadProfile.from_dict(stored.get("profile"))
+            self._solar_log = log_from_dict(stored.get("solar_log"), parse_datetime)
             _LOGGER.debug(
                 "Loaded %d planning overrides from storage", len(self._planning)
             )
@@ -365,6 +441,7 @@ class EMSCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
             "planning": self._planning,
             "profile": self.load_profile.as_dict(),
             "battery_goal": self._battery_goal,
+            "solar_log": log_as_dict(self._solar_log),
         }
 
     def async_start_price_tracking(self) -> None:
@@ -627,6 +704,8 @@ class EMSCoordinator(DataUpdateCoordinator[list[dict[str, Any]]]):
                 solar_w=slot["solar_w"],
                 max_charge_w=self.max_charge_w,
                 efficiency=self.efficiency,
+                standby_w=settings.battery_standby_w,
+                standby_floor=settings.min_battery,
             )
             slot["battery_prediction"] = round(soc, 1)
 

@@ -23,6 +23,10 @@ CONF_ROUNDTRIP_LOSS_PCT = "roundtrip_loss_pct"
 CONF_SOLAR_POWER_ENTITY_ID = "solar_power_entity_id"
 CONF_CAR_CONNECTED_ENTITY_ID = "car_connected_entity_id"
 
+# Energy-dashboard device statistics (e.g. the EV charger) to leave out of the
+# learned house load, because the EMS plans their energy itself.
+CONF_LOAD_EXCLUDED_STATS = "load_excluded_stats"
+
 # Schedulable non-battery devices (heat pump, boiler, aircon, ...).
 # Stored on the config entry as a list of
 # {"name": str, "default_wattage": float, "switch_entity_id": str | None}
@@ -103,6 +107,7 @@ ENTITY_ALLOW_IDLE_FOR_OPTIMIZE = "ems_allow_idle_for_optimize"
 ENTITY_KWP = "ems_kwp"
 ENTITY_MAX_DISCHARGE = "ems_max_discharge"
 ENTITY_CYCLE_COST = "ems_cycle_cost"
+ENTITY_STANDBY_LOSS = "ems_battery_standby_loss"
 ENTITY_CAR_ON_SURPLUS = "ems_car_on_surplus"
 ENTITY_CAR_SURPLUS_SOC = "ems_car_surplus_soc"
 ENTITY_CAR_SURPLUS_W = "ems_car_surplus_w"

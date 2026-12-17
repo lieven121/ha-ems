@@ -41,6 +41,19 @@ def test_house_load_needs_a_grid_meter():
     assert house_load_wh([], [], [{MON: 1.0}], [], []) == {}
 
 
+
+def test_excluded_device_is_taken_out_of_the_house_load():
+    # 3 kWh imported, of which 2.5 kWh went into the car.
+    load = house_load_wh([{MON: 3.0}], [], [], [], [], excluded=[{MON: 2.5}])
+    assert load == {MON: pytest.approx(500.0)}
+
+
+def test_excluded_device_gap_skips_the_hour():
+    b = MON + timedelta(hours=1)
+    load = house_load_wh([{MON: 1.0, b: 1.0}], [], [], [], [], excluded=[{MON: 0.2}])
+    assert set(load) == {MON}
+
+
 def week_of(value_by_hour, start):
     return {start + timedelta(hours=h): value_by_hour(h) for h in range(24 * 7)}
 

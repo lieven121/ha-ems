@@ -236,8 +236,14 @@ def test_fast_model_matches_simulation():
     from ha_ems.optimizer import _Model
 
     rng = random.Random(11)
-    settings = EMSSettings(min_battery=10, max_battery=95, allow_discharge=True)
-    for _ in range(300):
+    for i in range(600):
+        settings = EMSSettings(
+            min_battery=10,
+            max_battery=95,
+            allow_discharge=True,
+            # Half the runs with the battery system's standby draw.
+            battery_standby_w=rng.uniform(20, 300) if i % 2 else 0.0,
+        )
         model = _Model(
             settings=settings,
             slot_hours=rng.choice([0.25, 1.0]),
@@ -365,3 +371,18 @@ def test_idle_floor_keeps_battery_for_the_dearer_slot():
     _, socs = replay(opt_slots, plan, soc=25.0)
     assert socs[:2] == [pytest.approx(20), pytest.approx(10)]
 
+
+
+def test_standby_loss_is_planned_for():
+    """With a standby draw the plan buys the energy it loses, in the cheap slot."""
+    prices = [5, 30, 30, 30]
+    base = EMSSettings(min_battery=10)
+    lossy = EMSSettings(min_battery=10, battery_standby_w=200)
+    common = dict(current_soc=10, slot_hours=1.0, battery_kwh=KWH,
+                  charge_wattage=5000, roundtrip_loss_pct=0)
+    plain = optimize(slots(prices), settings=base, **common)
+    standby = optimize(slots(prices), settings=lossy, **common)
+    assert plain["s0"][0] == standby["s0"][0] == ACTION_CHARGE
+    # Three expensive hours of 1 kW, plus 0.2 kW standby each slot.
+    assert plain["s0"][1]["until_pct"] == pytest.approx(40, abs=1)
+    assert standby["s0"][1]["until_pct"] > plain["s0"][1]["until_pct"] + 5

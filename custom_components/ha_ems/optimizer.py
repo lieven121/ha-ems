@@ -60,7 +60,7 @@ from .const import (
     OP_ABOVE,
 )
 from .models import EMSSettings
-from .simulation import one_way_efficiency, simulate_slot
+from .simulation import apply_standby, one_way_efficiency, simulate_slot
 
 GRID_STEP_PCT = 0.5
 # Most target SoCs tried per slot in one direction; a wider range (a long
@@ -172,6 +172,8 @@ class _Model:
             default_wattage=self.watts,
             max_charge_w=self.watts,
             efficiency=self.eta,
+            standby_w=self.settings.battery_standby_w,
+            standby_floor=self.settings.min_battery,
         )
         price_in = res.import_kwh * slot.price
         price_out = res.export_kwh * (slot.injection_price or 0.0)
@@ -191,6 +193,14 @@ class _Model:
         pct_in = self.eta * h / self.cap_wh * 100.0
         pct_out = h / self.eta / self.cap_wh * 100.0
         cycle = settings.cycle_cost * h / 1000.0  # per W delivered this slot
+        standby_w, reserve = settings.battery_standby_w, settings.min_battery
+
+        def opt(action: str, cfg: dict, end: float, grid_w: float, wear: float) -> Option:
+            """An option, after the battery system's standby draw (see simulation)."""
+            if standby_w > 0:
+                end, extra_w = apply_standby(end, standby_w, h, self.cap_wh, reserve)
+                grid_w += extra_w
+            return action, cfg, end, self.cost(slot, grid_w), wear
 
         # Solar surplus charges the battery in both idle and use_net.
         if net < 0:
@@ -199,7 +209,7 @@ class _Model:
         else:
             solar_end, solar_grid = soc, net
         out: list[Option] = [
-            (ACTION_USE_NET, {"use_solar": True}, solar_end, self.cost(slot, solar_grid), 0.0)
+            opt(ACTION_USE_NET, {"use_solar": True}, solar_end, solar_grid, 0.0)
         ]
 
         if settings.allow_idle_for_optimize:
@@ -208,7 +218,7 @@ class _Model:
                 end, grid_w, wear = soc - b_out * pct_out, net - b_out, b_out * cycle
             else:
                 end, grid_w, wear = solar_end, solar_grid, 0.0
-            out.append((ACTION_IDLE, {}, end, self.cost(slot, grid_w), wear))
+            out.append(opt(ACTION_IDLE, {}, end, grid_w, wear))
             if net > 0:
                 # Idle down to a floor, then the grid: the battery delivers
                 # only what gets it to the floor.
@@ -217,15 +227,8 @@ class _Model:
                     floors.append(settings.min_battery)
                 for floor in floors:
                     b_out = (soc - floor) / pct_out
-                    out.append(
-                        (
-                            ACTION_IDLE,
-                            idle_floor_config(floor),
-                            floor,
-                            self.cost(slot, net - b_out),
-                            b_out * cycle,
-                        )
-                    )
+                    cfg = idle_floor_config(floor)
+                    out.append(opt(ACTION_IDLE, cfg, floor, net - b_out, b_out * cycle))
 
         max_soc, min_soc = settings.max_battery, settings.min_battery
         if soc < max_soc - _EPS:
@@ -235,7 +238,7 @@ class _Model:
             for target in _targets(soc, soc + max(b_max, 0.0) * pct_in):
                 b_in = (target - soc) / pct_in
                 cfg = {"wattage": self.watts, "until_pct": target}
-                out.append((ACTION_CHARGE, cfg, target, self.cost(slot, net + b_in), 0.0))
+                out.append(opt(ACTION_CHARGE, cfg, target, net + b_in, 0.0))
 
         if settings.allow_discharge and soc > min_soc + _EPS:
             full = max(self.discharge_watts, net)
@@ -245,7 +248,7 @@ class _Model:
                 # Steady power over the whole slot rather than a short burst.
                 cfg = {"wattage": math.ceil(b_out), "until_pct": target}
                 wear = b_out * cycle + self.spread_cost * (b_out / full) * b_out * h / 1000.0
-                out.append((ACTION_DISCHARGE, cfg, target, self.cost(slot, net - b_out), wear))
+                out.append(opt(ACTION_DISCHARGE, cfg, target, net - b_out, wear))
         return out
 
 

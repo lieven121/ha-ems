@@ -250,3 +250,28 @@ def test_surplus_rule_wraps_a_slot_with_its_own_condition():
     # No sun: the slot's own condition runs, idle down to 40 then the grid.
     res = simulate_slot(50, action, cfg, 2000, H, KWH)
     assert (res.soc, res.import_kwh) == (pytest.approx(40), pytest.approx(1.0))
+
+
+def test_standby_draw_comes_out_of_the_battery():
+    # 200 W for an hour from a 10 kWh battery is 2 %, nothing from the grid.
+    res = simulate_slot(50, ACTION_USE_NET, {}, 0, H, KWH, standby_w=200, standby_floor=10)
+    assert (res.soc, res.import_kwh) == (pytest.approx(48), pytest.approx(0))
+
+
+def test_standby_draw_stops_at_the_reserve():
+    # Half of it fits above the 10 % reserve; the grid supplies the rest.
+    res = simulate_slot(11, ACTION_USE_NET, {}, 0, H, KWH, standby_w=200, standby_floor=10)
+    assert (res.soc, res.import_kwh) == (pytest.approx(10), pytest.approx(0.1))
+    res = simulate_slot(5, ACTION_USE_NET, {}, 0, H, KWH, standby_w=200, standby_floor=10)
+    assert (res.soc, res.import_kwh) == (pytest.approx(5), pytest.approx(0.2))
+
+
+def test_standby_draw_is_taken_once_in_a_split_slot():
+    from ha_ems.optimizer import idle_floor_config
+
+    # Idle down to 40 % then the grid: the split doesn't double the draw.
+    cfg = idle_floor_config(40)
+    plain = simulate_slot(50, ACTION_IDLE, cfg, 2000, H, KWH)
+    res = simulate_slot(50, ACTION_IDLE, cfg, 2000, H, KWH, standby_w=200, standby_floor=10)
+    assert res.soc == pytest.approx(plain.soc - 2)
+    assert res.import_kwh == pytest.approx(plain.import_kwh)

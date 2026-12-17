@@ -34,17 +34,24 @@ def house_load_wh(
     solar: Sequence[Mapping[datetime, float]],
     battery_out: Sequence[Mapping[datetime, float]],
     battery_in: Sequence[Mapping[datetime, float]],
+    excluded: Sequence[Mapping[datetime, float]] = (),
 ) -> dict[datetime, float]:
     """House load (Wh) per hour from metered energy (kWh) per hour.
 
-    load = import - export + solar + battery discharge - battery charge.
+    load = import - export + solar + battery discharge - battery charge
+           - excluded devices.
+
+    *excluded* are loads the EMS plans itself (an EV charger, say). They are
+    metered behind the same grid meter, so without subtracting them the
+    learned profile would count them twice: once as house load and once as
+    their own planned slots.
 
     An hour is used only when every meter has a value for it, so a gap in one
     meter can't masquerade as a spike or a dip. Negative results (meter
     timing jitter) are clamped to 0. Without any grid import meter there is
     nothing to learn from.
     """
-    groups = [*imports, *exports, *solar, *battery_out, *battery_in]
+    groups = [*imports, *exports, *solar, *battery_out, *battery_in, *excluded]
     if not imports:
         return {}
     hours = set(imports[0])
@@ -62,6 +69,7 @@ def house_load_wh(
             + total(solar, ts)
             + total(battery_out, ts)
             - total(battery_in, ts)
+            - total(excluded, ts)
         )
         out[ts] = max(kwh, 0.0) * 1000.0
     return out

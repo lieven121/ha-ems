@@ -23,6 +23,7 @@ from .const import (
     ENTITY_MAX_BATTERY,
     ENTITY_MAX_DISCHARGE,
     ENTITY_MIN_BATTERY,
+    ENTITY_STANDBY_LOSS,
 )
 from .coordinator import EMSConfigEntry, EMSCoordinator
 
@@ -107,6 +108,18 @@ NUMBERS: tuple[EMSNumberDescription, ...] = (
         native_step=0.01,
         mode=NumberMode.BOX,
         icon="mdi:battery-sync",
+    ),
+    # What the battery system uses all the time, whatever it does.
+    EMSNumberDescription(
+        key=ENTITY_STANDBY_LOSS,
+        translation_key=ENTITY_STANDBY_LOSS,
+        setting="battery_standby_w",
+        native_min_value=0.0,
+        native_max_value=1000.0,
+        native_step=1.0,
+        native_unit_of_measurement="W",
+        mode=NumberMode.BOX,
+        icon="mdi:battery-clock",
     ),
     # The car-on-surplus rule: charge the car once the battery is this full...
     EMSNumberDescription(

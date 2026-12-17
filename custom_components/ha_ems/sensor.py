@@ -179,6 +179,10 @@ class EMSSolarForecastSensor(_EMSForecastSensor):
         return {
             "today_kwh": self.coordinator.solar_energy_kwh(0),
             "tomorrow_kwh": self.coordinator.solar_energy_kwh(1),
+            # Learned corrections: actual / forecast over two weeks, and over
+            # today so far (applied to the rest of today).
+            "scale": self.coordinator.solar_scale,
+            "today_ratio": self.coordinator.solar_today_ratio,
         }
 
 

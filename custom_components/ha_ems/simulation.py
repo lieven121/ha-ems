@@ -11,6 +11,11 @@ Power flows in one slot (all in W, averaged over the slot)::
 ``battery_in`` / ``battery_out`` are measured on the AC side; the battery
 itself gains ``battery_in * efficiency`` and loses ``battery_out / efficiency``,
 where *efficiency* is the one-way efficiency (sqrt of the round trip).
+
+On top of that the battery system uses *standby_w* all the time, whatever it
+does (its own electronics, cell balancing). It comes out of the battery down
+to *standby_floor* %; below that the battery holds its reserve and the grid
+supplies it.
 """
 
 from __future__ import annotations
@@ -59,6 +64,19 @@ def car_battery_budget_w(action_config: dict[str, Any]) -> float:
     return _as_float(action_config.get("use_battery_wattage"))
 
 
+def apply_standby(
+    soc: float, standby_w: float, hours: float, cap_wh: float, floor: float
+) -> tuple[float, float]:
+    """SoC after the standby draw, and the power (W) the grid supplies for it.
+
+    The battery supplies it down to *floor* %, the grid supplies the rest.
+    """
+    drain = standby_w * hours / cap_wh * 100.0
+    end = max(soc - drain, min(soc, floor))
+    from_grid_pct = drain - (soc - end)
+    return end, from_grid_pct / 100.0 * cap_wh / hours
+
+
 @dataclass(frozen=True, slots=True)
 class SlotResult:
     """Outcome of one slot: end SoC and the energy exchanged with the grid."""
@@ -69,6 +87,48 @@ class SlotResult:
 
 
 def simulate_slot(
+    soc: float,
+    action: str,
+    action_config: dict[str, Any],
+    load_w: float,
+    slot_hours: float,
+    battery_kwh: float,
+    *,
+    solar_w: float = 0.0,
+    default_wattage: float = 0.0,
+    max_charge_w: float = 0.0,
+    efficiency: float = 1.0,
+    standby_w: float = 0.0,
+    standby_floor: float = 0.0,
+) -> SlotResult:
+    """Simulate one slot, conditions and the standby draw included.
+
+    The standby draw is taken once, after the slot's own flows, so that a
+    slot that switches action halfway doesn't count it twice.
+    """
+    res = _simulate_guarded(
+        soc,
+        action,
+        action_config,
+        load_w,
+        slot_hours,
+        battery_kwh,
+        solar_w=solar_w,
+        default_wattage=default_wattage,
+        max_charge_w=max_charge_w,
+        efficiency=efficiency,
+    )
+    if standby_w <= 0 or battery_kwh <= 0 or slot_hours <= 0:
+        return res
+    end, grid_extra_w = apply_standby(
+        res.soc, standby_w, slot_hours, battery_kwh * 1000.0, standby_floor
+    )
+    # Net the extra draw against the slot's grid flow: it eats export first.
+    grid_kwh = res.import_kwh - res.export_kwh + grid_extra_w * slot_hours / 1000.0
+    return SlotResult(soc=end, import_kwh=max(grid_kwh, 0.0), export_kwh=max(-grid_kwh, 0.0))
+
+
+def _simulate_guarded(
     soc: float,
     action: str,
     action_config: dict[str, Any],
@@ -99,7 +159,7 @@ def simulate_slot(
     def run(soc: float, act: str, cfg: dict[str, Any], hours: float) -> SlotResult:
         # A fallback may have conditions of its own (the car-on-surplus rule
         # around a slot that has some), so recurse.
-        return simulate_slot(soc, act, cfg, load_w, hours, battery_kwh, **kwargs)
+        return _simulate_guarded(soc, act, cfg, load_w, hours, battery_kwh, **kwargs)
 
     g = guard(action_config)
     if g is None:
@@ -283,6 +343,8 @@ def step_soc(
     solar_w: float = 0.0,
     max_charge_w: float = 0.0,
     efficiency: float = 1.0,
+    standby_w: float = 0.0,
+    standby_floor: float = 0.0,
 ) -> float:
     """Return the SoC (%) at the end of one slot; see :func:`simulate_slot`."""
     if battery_kwh <= 0:
@@ -298,4 +360,6 @@ def step_soc(
         default_wattage=default_wattage,
         max_charge_w=max_charge_w,
         efficiency=efficiency,
+        standby_w=standby_w,
+        standby_floor=standby_floor,
     ).soc
