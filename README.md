@@ -9,7 +9,8 @@ A Home Assistant integration that plans battery charge/discharge, grid usage, an
 1. Add this repo as a **Custom Repository** in HACS (category: Integration)
 2. Install **HA EMS** and restart Home Assistant
 3. Go to **Settings → Devices & Services → Add Integration** → search **HA EMS**
-4. Add `/ha_ems/ha-ems.js` as a Lovelace resource (**Settings → Dashboards → Resources**, type: JavaScript Module)
+
+The dashboard card comes with the integration and is loaded automatically: no Lovelace resource needed. Installs from before 0.6.0 may have `/ha_ems/ha-ems.js` as a resource; you can remove it, but it does no harm.
 
 ---
 

@@ -1,7 +1,7 @@
 {
   "domain": "ha_ems",
   "name": "Home Assistant Energy Management System",
-  "after_dependencies": ["energy", "recorder"],
+  "after_dependencies": ["energy", "frontend", "recorder"],
   "codeowners": ["@lieven121"],
   "config_flow": true,
   "dependencies": ["http"],

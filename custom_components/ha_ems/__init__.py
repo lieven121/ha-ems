@@ -5,10 +5,12 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 
 from .const import DOMAIN, PLATFORMS
 from .coordinator import EMSConfigEntry, EMSCoordinator
@@ -26,6 +28,10 @@ CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
     """Register the Lovelace card and the services (once per HA start).
 
+    The card is served from the integration and loaded on every frontend page,
+    so it needs no manual Lovelace resource. The version in the URL makes
+    browsers fetch the new card after an update.
+
     Services live for the whole HA run rather than per config entry, so they
     are always available to automations and fail with a clear error when no
     EMS entry is loaded instead of being missing.
@@ -34,6 +40,10 @@ async def async_setup(hass: HomeAssistant, _config: ConfigType) -> bool:
         await hass.http.async_register_static_paths(
             [StaticPathConfig(_CARD_URL, str(_CARD_FILE), cache_headers=False)]
         )
+        # The frontend is always there in a real install; tests may run without.
+        if "frontend" in hass.config.components:
+            version = (await async_get_integration(hass, DOMAIN)).version
+            add_extra_js_url(hass, f"{_CARD_URL}?v={version}")
         _LOGGER.debug("HA-EMS card registered at %s", _CARD_URL)
     async_register_services(hass)
     return True

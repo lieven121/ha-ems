@@ -2957,12 +2957,14 @@ var EmsDashboardCardEditor = class extends HTMLElement {
 };
 
 // src/ems.ts
-customElements.define("ems-dashboard-card", EmsDashboardCard);
-customElements.define("ems-dashboard-card-editor", EmsDashboardCardEditor);
-window.customCards = window.customCards || [];
-window.customCards.push({
-  type: "ems-dashboard-card",
-  name: "EMS Dashboard Card",
-  description: "Energy Management System \u2014 price chart, action strip & schedule editor",
-  preview: false
-});
+if (!customElements.get("ems-dashboard-card")) {
+  customElements.define("ems-dashboard-card", EmsDashboardCard);
+  customElements.define("ems-dashboard-card-editor", EmsDashboardCardEditor);
+  window.customCards = window.customCards || [];
+  window.customCards.push({
+    type: "ems-dashboard-card",
+    name: "EMS Dashboard Card",
+    description: "Energy Management System \u2014 price chart, action strip & schedule editor",
+    preview: false
+  });
+}
